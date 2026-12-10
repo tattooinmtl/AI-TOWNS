@@ -33,6 +33,11 @@ A browser-based 3D town simulation where AI agents (powered by LLM providers) li
 ### 2026-12-10 — Initial snapshot
 - Phase 0 state committed at 0.1.0 (Gemini's work)
 
+### 2026-12-10 — Phase 1 shipped
+- Verified via headless Edge screenshots: town renders, 6 agents navigate to waypoints, /api/health reports providers live
+- Note: port 5173 is occupied by the user's other project (SimStations); AI Towns dev runs on 5199
+- Version: 0.1.1
+
 ## Open Questions
 - [ ] Which provider gets used first in Phase 2? (MiniMax looks primary per .env.example)
 - [ ] Do agents need interior building access or exterior-only?
