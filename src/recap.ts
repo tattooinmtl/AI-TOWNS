@@ -2,18 +2,47 @@ import * as THREE from 'three';
 import { getTownPopulation, type TownSimState } from './agents';
 import type {
   MajorEventCard,
+  SimEndReason,
   SimulationHistoryLedger,
   TownLifetimeStats,
   WarDossier,
 } from './history';
 import { TOWN_SPECS } from './town';
-import type { ProviderId, ProviderOptionConfig } from './types';
+import type { AccountState, ProviderId, ProviderOptionConfig } from './types';
 
 type RecapTab = 'overview' | 'wars' | 'conquests' | 'treaties' | 'civilizations';
+
+export interface ArchivedChronicleSnapshot {
+  currentYear: number;
+  currentWeek: number;
+  currentSeason: string;
+  endReason: SimEndReason | null;
+  winnerTownId: number | null;
+  aiHistorianEpilogue: string | null;
+  wars: WarDossier[];
+  majorEvents: MajorEventCard[];
+  townStats: TownLifetimeStats[];
+}
+
+export function serializeChronicleSnapshot(history: SimulationHistoryLedger): ArchivedChronicleSnapshot {
+  return {
+    currentYear: history.currentYear,
+    currentWeek: history.currentWeek,
+    currentSeason: history.currentSeason,
+    endReason: history.endReason,
+    winnerTownId: history.winnerTownId,
+    aiHistorianEpilogue: history.aiHistorianEpilogue,
+    wars: history.wars,
+    majorEvents: history.majorEvents,
+    townStats: history.townStats,
+  };
+}
 
 export interface RecapCallbacks {
   onInspectMapAt: (pos: THREE.Vector3, radius?: number) => void;
   onRestartSimulation: () => void;
+  onOpenAuthProfile: (initialTab: 'account' | 'keys' | 'history') => void;
+  onSaveRunToProfile: () => Promise<void>;
 }
 
 function escapeHtml(raw: string): string {
@@ -31,10 +60,14 @@ export class EndOfSimRecapUI {
   private filterTownId: number | null = null;
   private searchQuery = '';
 
+  savedRunId: number | null = null;
+  private archivedView: { snapshot: ArchivedChronicleSnapshot; savedAt: string } | null = null;
+
   constructor(
     private towns: TownSimState[],
-    private history: SimulationHistoryLedger,
+    private liveHistory: SimulationHistoryLedger,
     private providerConfigs: Record<ProviderId, ProviderOptionConfig>,
+    private account: AccountState,
     private cb: RecapCallbacks,
   ) {
     this.backdrop = document.createElement('div');
@@ -59,7 +92,18 @@ export class EndOfSimRecapUI {
     });
   }
 
-  open() {
+  openLiveRecap() {
+    this.archivedView = null;
+    this.minimizedBar.classList.remove('visible');
+    this.backdrop.classList.add('open');
+    this.render();
+  }
+
+  openArchivedChronicle(snapshot: ArchivedChronicleSnapshot, savedAt: string) {
+    this.archivedView = { snapshot, savedAt };
+    this.activeTab = 'overview';
+    this.filterTownId = null;
+    this.searchQuery = '';
     this.minimizedBar.classList.remove('visible');
     this.backdrop.classList.add('open');
     this.render();
@@ -72,69 +116,79 @@ export class EndOfSimRecapUI {
 
   minimizeToPeekMap(targetPos?: THREE.Vector3, radius = 32) {
     this.backdrop.classList.remove('open');
-    this.minimizedBar.classList.add('visible');
+    if (this.liveHistory.simEnded) {
+      this.minimizedBar.classList.add('visible');
+    }
     if (targetPos) {
       this.cb.onInspectMapAt(targetPos, radius);
     }
   }
 
+  private getActiveChronicle(): ArchivedChronicleSnapshot {
+    if (this.archivedView) return this.archivedView.snapshot;
+    return serializeChronicleSnapshot(this.liveHistory);
+  }
+
   render() {
     if (!this.backdrop.classList.contains('open')) return;
 
-    const survivors = this.towns.filter((t) => !t.eliminated);
-    const winner =
-      this.history.winnerTownId !== null
-        ? this.towns[this.history.winnerTownId]
-        : survivors[0] ?? null;
+    const data = this.getActiveChronicle();
+    const isArchived = this.archivedView !== null;
 
-    const winnerSpec = winner?.facilities.spec;
+    const survivorsCount = data.townStats.filter((st) => st.survived).length;
+    const winnerSpec =
+      data.winnerTownId !== null
+        ? TOWN_SPECS[data.winnerTownId]
+        : TOWN_SPECS[data.townStats.find((s) => s.survived)?.townId ?? 0];
     const winnerProvider = winnerSpec ? this.providerConfigs[winnerSpec.providerId] : null;
 
-    let badgeLabel = '📜 ERA CHRONICLE CONCLUDED';
+    let badgeLabel = isArchived
+      ? `📂 SAVED PROFILE ARCHIVE (${this.archivedView!.savedAt.slice(0, 10)})`
+      : '📜 ERA CHRONICLE CONCLUDED';
     let heroTitle = 'Chronicle of the Five AI Realms';
-    if (this.history.endReason === 'last_town_standing') {
-      badgeLabel = '🏆 SOLE SURVIVOR VICTORY • SIMULATION COMPLETE';
-      heroTitle = winnerSpec
-        ? `${winnerSpec.name} (${winnerProvider?.label}) Stands Alone!`
-        : 'All Five Realms Have Fallen into Ruin';
-    } else if (this.history.endReason === 'hundred_years_reached') {
-      badgeLabel = '⏳ 100 YEARS ELAPSED • CENTURY COMPLETE';
+
+    if (data.endReason === 'last_town_standing') {
+      if (!isArchived) badgeLabel = '🏆 SOLE SURVIVOR VICTORY • SIMULATION COMPLETE';
+      heroTitle =
+        survivorsCount > 0 && winnerSpec
+          ? `${winnerSpec.name} (${winnerProvider?.label}) Stands Alone!`
+          : 'All Five Realms Have Fallen into Ruin';
+    } else if (data.endReason === 'hundred_years_reached') {
+      if (!isArchived) badgeLabel = '⏳ 100 YEARS ELAPSED • CENTURY COMPLETE';
       heroTitle = winnerSpec
         ? `100-Year Era Complete — ${winnerSpec.name} (${winnerProvider?.label}) Leads the Realm`
         : '100 Years of the Five AI Realms';
     } else {
       heroTitle = winnerSpec
-        ? `Era Recap — ${survivors.length} of 5 AI Towns Standing (Led by ${winnerSpec.name})`
+        ? `Era Recap — ${survivorsCount} of 5 AI Towns Standing (Led by ${winnerSpec.name})`
         : 'Era Recap of the Five AI Realms';
     }
 
-    const totalCasualties = this.history.townStats.reduce((s, t) => s + t.citizensLost, 0);
+    const totalCasualties = data.townStats.reduce((s, t) => s + t.citizensLost, 0);
     const totalTreaties =
-      Math.floor(this.history.townStats.reduce((s, t) => s + t.treatiesSigned, 0) / 2) +
-      Math.floor(this.history.townStats.reduce((s, t) => s + t.tradesCompleted, 0) / 2);
-    const totalResourceVolume = Math.floor(
-      this.history.townStats.reduce((s, t) => s + t.resourcesTraded, 0) / 2,
-    );
-    const totalEncroachments = this.history.townStats.reduce((s, t) => s + t.encroachmentsMade, 0);
-    const peakRealmPop = this.history.townStats.reduce((s, t) => s + t.peakPopulation, 0);
+      Math.floor(data.townStats.reduce((s, t) => s + t.treatiesSigned, 0) / 2) +
+      Math.floor(data.townStats.reduce((s, t) => s + t.tradesCompleted, 0) / 2);
+    const totalResourceVolume = Math.floor(data.townStats.reduce((s, t) => s + t.resourcesTraded, 0) / 2);
+    const totalEncroachments = data.townStats.reduce((s, t) => s + t.encroachmentsMade, 0);
+    const peakRealmPop = data.townStats.reduce((s, t) => s + t.peakPopulation, 0);
 
     const defaultEpilogue =
-      this.history.endReason === 'last_town_standing' && winnerSpec
-        ? `After ${this.history.currentYear} years (${this.history.currentWeek} seasonal weeks) and ${this.history.wars.length} major wars, ${winnerSpec.mayorName} of ${winnerSpec.name} (${winnerProvider?.label}) outlasted every rival civilization to unify the pentagon realm.`
-        : `Across ${Math.min(100, this.history.currentYear)} years (${this.history.currentWeek} seasonal weeks), the five AI Mayors fought ${this.history.wars.length} wars, contested ${totalEncroachments} cross-border housing encroachments, and exchanged ${totalResourceVolume} strategic resources at the Central Council Rotunda.`;
+      data.endReason === 'last_town_standing' && winnerSpec
+        ? `After ${data.currentYear} years (${data.currentWeek} seasonal weeks) and ${data.wars.length} major wars, ${winnerSpec.mayorName} of ${winnerSpec.name} (${winnerProvider?.label}) outlasted every rival civilization to unify the pentagon realm.`
+        : `Across ${Math.min(100, data.currentYear)} years (${data.currentWeek} seasonal weeks), the five AI Mayors fought ${data.wars.length} wars, contested ${totalEncroachments} cross-border housing encroachments, and exchanged ${totalResourceVolume} strategic resources at the Central Council Rotunda.`;
 
-    const epilogueText = this.history.aiHistorianEpilogue || defaultEpilogue;
+    const epilogueText = data.aiHistorianEpilogue || defaultEpilogue;
 
     const tabs: { id: RecapTab; label: string }[] = [
-      { id: 'overview', label: `✨ Overview & Major Points (${this.history.majorEvents.length})` },
-      { id: 'wars', label: `⚔️ Wars & Why (${this.history.wars.length})` },
+      { id: 'overview', label: `✨ Overview & Major Points (${data.majorEvents.length})` },
+      { id: 'wars', label: `⚔️ Wars & Why (${data.wars.length})` },
       {
         id: 'conquests',
-        label: `🏴 Conquests & Disputes (${this.history.majorEvents.filter((e) => e.category === 'fall' || e.category === 'dispute' || e.category === 'crisis').length})`,
+        label: `🏴 Conquests & Disputes (${data.majorEvents.filter((e) => e.category === 'fall' || e.category === 'dispute' || e.category === 'crisis').length})`,
       },
       {
         id: 'treaties',
-        label: `🏛️ Treaties & Booms (${this.history.majorEvents.filter((e) => e.category === 'treaty' || e.category === 'milestone').length})`,
+        label: `🏛️ Treaties & Booms (${data.majorEvents.filter((e) => e.category === 'treaty' || e.category === 'milestone').length})`,
       },
       { id: 'civilizations', label: `👑 5 AI Towns Scorecard` },
     ];
@@ -156,34 +210,47 @@ export class EndOfSimRecapUI {
       ),
     ].join('');
 
-    const bodySectionsHtml = this.buildActiveTabContent();
+    // Profile Save Action Button in Hero Bar
+    let profileActionHtml = '';
+    if (isArchived) {
+      profileActionHtml = `<button class="hud-btn ai-btn" id="recap-back-profile-btn">⬅️ Back to Profile History</button>`;
+    } else if (this.account.authenticated) {
+      profileActionHtml =
+        this.savedRunId !== null
+          ? `<button class="hud-btn ai-btn" id="recap-open-history-btn">✅ Saved to @${escapeHtml(this.account.username ?? '')} (View Profile)</button>`
+          : `<button class="hud-btn ai-btn" id="recap-save-now-btn">💾 Save Run to Profile</button>`;
+    } else {
+      profileActionHtml = `<button class="hud-btn ai-btn" id="recap-signin-save-btn">🔐 Sign In to Save Run to Profile</button>`;
+    }
+
+    const bodySectionsHtml = this.buildActiveTabContent(data, isArchived);
 
     this.backdrop.innerHTML = `
       <div class="recap-shell">
-        <!-- HERO OUTCOME CARD -->
         <div class="recap-hero-card" style="${winnerSpec ? `border-top: 4px solid ${winnerSpec.hexColor};` : ''}">
           <div class="recap-hero-top">
             <div>
-              <div class="recap-era-badge">${badgeLabel}</div>
+              <div class="recap-era-badge">${escapeHtml(badgeLabel)}</div>
               <h1 class="recap-hero-title">${escapeHtml(heroTitle)}</h1>
               <p class="recap-epilogue">${escapeHtml(epilogueText)}</p>
             </div>
             <div class="recap-hero-actions">
-              <button class="hud-btn" id="recap-peek-map-btn">🗺️ Peek 3D Map</button>
+              ${profileActionHtml}
+              <button class="hud-btn" id="recap-peek-map-btn">${isArchived ? '✕ Close Archive' : '🗺️ Peek 3D Map'}</button>
               <button class="hud-btn" id="recap-copy-md-btn">📋 Copy Chronicle</button>
-              <button class="hud-btn summit-btn" id="recap-restart-btn">🔄 New 100-Year Sim</button>
+              ${isArchived ? '' : '<button class="hud-btn summit-btn" id="recap-restart-btn">🔄 New 100-Year Sim</button>'}
             </div>
           </div>
 
           <div class="recap-kpi-grid">
             <div class="recap-kpi-card">
               <span class="recap-kpi-label">Duration Simulated</span>
-              <span class="recap-kpi-val">Year ${Math.min(100, this.history.currentYear)} / 100</span>
-              <span class="recap-kpi-sub">${this.history.currentWeek} seasonal weeks • ${this.history.currentSeason}</span>
+              <span class="recap-kpi-val">Year ${Math.min(100, data.currentYear)} / 100</span>
+              <span class="recap-kpi-sub">${data.currentWeek} seasonal weeks • ${escapeHtml(data.currentSeason)}</span>
             </div>
             <div class="recap-kpi-card">
               <span class="recap-kpi-label">Wars & Casualties</span>
-              <span class="recap-kpi-val">${this.history.wars.length} Wars</span>
+              <span class="recap-kpi-val">${data.wars.length} Wars</span>
               <span class="recap-kpi-sub">${totalCasualties} fallen citizens • ${totalEncroachments} border encroachments</span>
             </div>
             <div class="recap-kpi-card">
@@ -193,13 +260,12 @@ export class EndOfSimRecapUI {
             </div>
             <div class="recap-kpi-card">
               <span class="recap-kpi-label">Surviving Realms</span>
-              <span class="recap-kpi-val">${survivors.length} / 5 Towns</span>
+              <span class="recap-kpi-val">${survivorsCount} / 5 Towns</span>
               <span class="recap-kpi-sub">Combined peak population: ${peakRealmPop}</span>
             </div>
           </div>
         </div>
 
-        <!-- INTERACTIVE FILTER & SEARCH TOOLBAR CARD -->
         <div class="recap-toolbar-card">
           <div class="recap-tab-row">
             <div class="recap-tabs">${tabsHtml}</div>
@@ -214,71 +280,69 @@ export class EndOfSimRecapUI {
           <div class="recap-town-filters">${townChipsHtml}</div>
         </div>
 
-        <!-- DYNAMIC SEPARATED CARDS DECK -->
         ${bodySectionsHtml}
       </div>
     `;
 
-    this.bindEvents();
+    this.bindEvents(data, isArchived);
   }
 
-  private buildActiveTabContent(): string {
+  private buildActiveTabContent(data: ArchivedChronicleSnapshot, isArchived: boolean): string {
     if (this.activeTab === 'civilizations') {
       return `
         <div class="recap-section-heading">Five AI Civilizations — Final Fate & Lifetime Scorecard</div>
         <div class="recap-civ-grid">
-          ${this.history.townStats
+          ${data.townStats
             .filter((st) => this.filterTownId === null || st.townId === this.filterTownId)
-            .map((st) => this.renderCivilizationCard(st))
+            .map((st) => this.renderCivilizationCard(st, data, isArchived))
             .join('')}
         </div>
       `;
     }
 
     if (this.activeTab === 'wars') {
-      const filteredWars = this.getFilteredWars();
+      const filteredWars = this.getFilteredWars(data);
       return `
         <div class="recap-section-heading">Wars of the Realm — Causes (Why They Happened), Casualties & Outcomes</div>
         ${
           filteredWars.length === 0
             ? this.renderEmptyCard('No wars matched your filter — peaceful diplomacy prevailed across these realms!')
-            : `<div class="recap-cards-grid">${filteredWars.map((w) => this.renderWarDossierCard(w)).join('')}</div>`
+            : `<div class="recap-cards-grid">${filteredWars.map((w) => this.renderWarDossierCard(w, isArchived)).join('')}</div>`
         }
       `;
     }
 
     if (this.activeTab === 'conquests') {
-      const cards = this.getFilteredEvents(['fall', 'dispute', 'crisis']);
+      const cards = this.getFilteredEvents(data, ['fall', 'dispute', 'crisis']);
       return `
         <div class="recap-section-heading">Conquests, Fallen Towns, Border Encroachments & Crises</div>
         ${
           cards.length === 0
             ? this.renderEmptyCard('No town collapses or territorial border disputes matched this filter.')
-            : `<div class="recap-cards-grid">${cards.map((c) => this.renderMajorEventCard(c)).join('')}</div>`
+            : `<div class="recap-cards-grid">${cards.map((c) => this.renderMajorEventCard(c, isArchived)).join('')}</div>`
         }
       `;
     }
 
     if (this.activeTab === 'treaties') {
-      const cards = this.getFilteredEvents(['treaty', 'milestone']);
+      const cards = this.getFilteredEvents(data, ['treaty', 'milestone']);
       return `
         <div class="recap-section-heading">Central Rotunda Peace Treaties, Resource Pacts & Golden Ages</div>
         ${
           cards.length === 0
             ? this.renderEmptyCard('No summit treaties or population boom milestones matched this filter.')
-            : `<div class="recap-cards-grid">${cards.map((c) => this.renderMajorEventCard(c)).join('')}</div>`
+            : `<div class="recap-cards-grid">${cards.map((c) => this.renderMajorEventCard(c, isArchived)).join('')}</div>`
         }
       `;
     }
 
-    // Default 'overview' tab: 5 Civilization Fate Strip + Wars Dossiers + Major Event Cards
-    const civHtml = this.history.townStats
+    const civHtml = data.townStats
       .filter((st) => this.filterTownId === null || st.townId === this.filterTownId)
-      .map((st) => this.renderCivilizationCard(st))
+      .map((st) => this.renderCivilizationCard(st, data, isArchived))
       .join('');
 
-    const topWars = this.getFilteredWars();
-    const allEvents = this.getFilteredEvents();
+    const topWars = this.getFilteredWars(data);
+    const allEvents = this.getFilteredEvents(data);
 
     return `
       <div class="recap-section-heading">Fate of the 5 AI Provider Towns</div>
@@ -287,7 +351,7 @@ export class EndOfSimRecapUI {
       ${
         topWars.length > 0
           ? `<div class="recap-section-heading">Major Wars & Why They Were Fought (${topWars.length})</div>
-             <div class="recap-cards-grid">${topWars.map((w) => this.renderWarDossierCard(w)).join('')}</div>`
+             <div class="recap-cards-grid">${topWars.map((w) => this.renderWarDossierCard(w, isArchived)).join('')}</div>`
           : ''
       }
 
@@ -295,14 +359,14 @@ export class EndOfSimRecapUI {
       ${
         allEvents.length === 0
           ? this.renderEmptyCard('No major historical turning points recorded yet for this filter.')
-          : `<div class="recap-cards-grid">${allEvents.map((c) => this.renderMajorEventCard(c)).join('')}</div>`
+          : `<div class="recap-cards-grid">${allEvents.map((c) => this.renderMajorEventCard(c, isArchived)).join('')}</div>`
       }
     `;
   }
 
-  private getFilteredWars(): WarDossier[] {
+  private getFilteredWars(data: ArchivedChronicleSnapshot): WarDossier[] {
     const q = this.searchQuery.trim().toLowerCase();
-    return this.history.wars.filter((w) => {
+    return data.wars.filter((w) => {
       if (
         this.filterTownId !== null &&
         w.attackerTownId !== this.filterTownId &&
@@ -316,9 +380,12 @@ export class EndOfSimRecapUI {
     });
   }
 
-  private getFilteredEvents(categories?: MajorEventCard['category'][]): MajorEventCard[] {
+  private getFilteredEvents(
+    data: ArchivedChronicleSnapshot,
+    categories?: MajorEventCard['category'][],
+  ): MajorEventCard[] {
     const q = this.searchQuery.trim().toLowerCase();
-    return this.history.majorEvents.filter((ev) => {
+    return data.majorEvents.filter((ev) => {
       if (categories && !categories.includes(ev.category)) return false;
       if (this.filterTownId !== null && !ev.involvedTownIds.includes(this.filterTownId)) {
         return false;
@@ -329,12 +396,16 @@ export class EndOfSimRecapUI {
     });
   }
 
-  private renderCivilizationCard(st: TownLifetimeStats): string {
+  private renderCivilizationCard(
+    st: TownLifetimeStats,
+    data: ArchivedChronicleSnapshot,
+    isArchived: boolean,
+  ): string {
     const spec = TOWN_SPECS[st.townId];
     const town = this.towns[st.townId];
     const cfg = this.providerConfigs[spec.providerId];
-    const isWinner = this.history.winnerTownId === st.townId;
-    const livePop = getTownPopulation(town);
+    const isWinner = data.winnerTownId === st.townId;
+    const livePop = isArchived ? st.peakPopulation : getTownPopulation(town);
 
     const fateBadge = isWinner
       ? '🏆 VICTOR'
@@ -346,7 +417,9 @@ export class EndOfSimRecapUI {
       st.eliminatedByTownId !== null ? TOWN_SPECS[st.eliminatedByTownId].name : null;
 
     const fateDetail = st.survived
-      ? `Standing strong with ${livePop} citizens, ${town.facilities.houses.length} houses & ${Math.floor(town.resources.cookedMeals)} meals.`
+      ? isArchived
+        ? `Endured through the era (Peak Pop ${st.peakPopulation}, ${st.housesBuilt} houses built).`
+        : `Standing strong with ${livePop} citizens, ${town.facilities.houses.length} houses & ${Math.floor(town.resources.cookedMeals)} meals.`
       : conquerorName
         ? `Conquered by ${conquerorName} in Year ${st.eliminatedYear}.`
         : `Collapsed in Year ${st.eliminatedYear}.`;
@@ -378,14 +451,18 @@ export class EndOfSimRecapUI {
           <span class="story-metric-pill">Trades: <strong>${st.tradesCompleted}</strong></span>
           <span class="story-metric-pill">Slain / Lost: <strong>${st.enemiesSlain} / ${st.citizensLost}</strong></span>
         </div>
-        <div class="story-card-footer">
-          <button class="hud-btn" data-jump-x="${spec.center.x}" data-jump-z="${spec.center.z}">📍 View Town</button>
-        </div>
+        ${
+          isArchived
+            ? ''
+            : `<div class="story-card-footer">
+                 <button class="hud-btn" data-jump-x="${spec.center.x}" data-jump-z="${spec.center.z}">📍 View Town</button>
+               </div>`
+        }
       </div>
     `;
   }
 
-  private renderWarDossierCard(w: WarDossier): string {
+  private renderWarDossierCard(w: WarDossier, isArchived: boolean): string {
     const att = TOWN_SPECS[w.attackerTownId];
     const def = TOWN_SPECS[w.defenderTownId];
     const durationLabel =
@@ -440,16 +517,20 @@ export class EndOfSimRecapUI {
           <span class="story-metric-pill">Plundered: <strong>${Math.round(w.resourcesLooted)}</strong></span>
         </div>
 
-        <div class="story-card-footer">
-          <button class="hud-btn" data-jump-x="${w.battlefieldPos.x}" data-jump-z="${w.battlefieldPos.z}">
-            📍 Inspect Battlefield
-          </button>
-        </div>
+        ${
+          isArchived
+            ? ''
+            : `<div class="story-card-footer">
+                 <button class="hud-btn" data-jump-x="${w.battlefieldPos.x}" data-jump-z="${w.battlefieldPos.z}">
+                   📍 Inspect Battlefield
+                 </button>
+               </div>`
+        }
       </div>
     `;
   }
 
-  private renderMajorEventCard(c: MajorEventCard): string {
+  private renderMajorEventCard(c: MajorEventCard, isArchived: boolean): string {
     const townPills = c.involvedTownIds
       .map((tid) => {
         const s = TOWN_SPECS[tid];
@@ -489,7 +570,7 @@ export class EndOfSimRecapUI {
         ${metricPills ? `<div class="story-metrics-row">${metricPills}</div>` : ''}
 
         ${
-          c.mapPos
+          !isArchived && c.mapPos
             ? `<div class="story-card-footer">
                  <button class="hud-btn" data-jump-x="${c.mapPos.x}" data-jump-z="${c.mapPos.z}">📍 Locate on 3D Map</button>
                </div>`
@@ -507,32 +588,32 @@ export class EndOfSimRecapUI {
     `;
   }
 
-  private exportMarkdownChronicle(): string {
+  private exportMarkdownChronicle(data: ArchivedChronicleSnapshot): string {
     const lines: string[] = [
-      `# AI Towns — Era Chronicle (Ended Year ${Math.min(100, this.history.currentYear)}, Week ${this.history.currentWeek})`,
+      `# AI Towns — Era Chronicle (Ended Year ${Math.min(100, data.currentYear)}, Week ${data.currentWeek})`,
       ``,
       `## Civilizations`,
     ];
-    for (const st of this.history.townStats) {
+    for (const st of data.townStats) {
       const s = TOWN_SPECS[st.townId];
       lines.push(
         `- **${s.name}** (${s.providerId}): ${st.survived ? 'Survived' : `Fell in Year ${st.eliminatedYear} (${st.eliminationWhy})`} | Peak Pop ${st.peakPopulation} | Wars ${st.warsDeclared + st.warsDefended} | Trades ${st.tradesCompleted}`,
       );
     }
-    lines.push(``, `## Wars & Causes (${this.history.wars.length})`);
-    for (const w of this.history.wars) {
+    lines.push(``, `## Wars & Causes (${data.wars.length})`);
+    for (const w of data.wars) {
       lines.push(
         `- **${w.warName}** (Yr ${w.startYear}–${w.endYear ?? 'End'}, *${w.causeTag}*): Why: ${w.whyStarted} | Outcome: ${w.outcomeSummary} | Casualties: ${w.attackerCasualties + w.defenderCasualties}`,
       );
     }
-    lines.push(``, `## Major Historical Events (${this.history.majorEvents.length})`);
-    for (const e of this.history.majorEvents) {
+    lines.push(``, `## Major Historical Events (${data.majorEvents.length})`);
+    for (const e of data.majorEvents) {
       lines.push(`- **[Yr ${e.year} ${e.season}] ${e.title}**: Why: ${e.why} -> ${e.impact}`);
     }
     return lines.join('\n');
   }
 
-  private bindEvents() {
+  private bindEvents(data: ArchivedChronicleSnapshot, isArchived: boolean) {
     this.backdrop.querySelectorAll<HTMLButtonElement>('[data-recap-tab]').forEach((btn) => {
       btn.onclick = () => {
         this.activeTab = btn.dataset.recapTab as RecapTab;
@@ -563,7 +644,31 @@ export class EndOfSimRecapUI {
     }
 
     this.backdrop.querySelector('#recap-peek-map-btn')?.addEventListener('click', () => {
-      this.minimizeToPeekMap(new THREE.Vector3(0, 0, 0), 74);
+      if (isArchived) {
+        this.close();
+      } else {
+        this.minimizeToPeekMap(new THREE.Vector3(0, 0, 0), 74);
+      }
+    });
+
+    this.backdrop.querySelector('#recap-back-profile-btn')?.addEventListener('click', () => {
+      this.close();
+      this.cb.onOpenAuthProfile('history');
+    });
+
+    this.backdrop.querySelector('#recap-open-history-btn')?.addEventListener('click', () => {
+      this.close();
+      this.cb.onOpenAuthProfile('history');
+    });
+
+    this.backdrop.querySelector('#recap-signin-save-btn')?.addEventListener('click', () => {
+      this.close();
+      this.cb.onOpenAuthProfile('account');
+    });
+
+    this.backdrop.querySelector('#recap-save-now-btn')?.addEventListener('click', async () => {
+      await this.cb.onSaveRunToProfile();
+      this.render();
     });
 
     this.backdrop.querySelector('#recap-restart-btn')?.addEventListener('click', () => {
@@ -572,7 +677,7 @@ export class EndOfSimRecapUI {
 
     const copyBtn = this.backdrop.querySelector<HTMLButtonElement>('#recap-copy-md-btn');
     copyBtn?.addEventListener('click', () => {
-      const md = this.exportMarkdownChronicle();
+      const md = this.exportMarkdownChronicle(data);
       navigator.clipboard?.writeText(md).then(() => {
         copyBtn.textContent = '✅ Copied Chronicle!';
         setTimeout(() => {

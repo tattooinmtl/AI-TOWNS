@@ -1,24 +1,49 @@
-// GET /api/health — reports which of the 5 AI Mayor providers have keys configured (booleans + default models, never keys).
-const PROVIDERS = ['MINIMAX', 'NVIDIA', 'REFLECTION', 'AMD', 'COARENA'] as const;
+// GET /api/health — reports SQL storage engine status and current user session.
+// ZERO global server LLM API keys are exposed or shared across public visitors.
+import { getSessionFromRequest } from '../server/crypto';
+import { getSqlEngineInfo, listUserApiKeyMetadata } from '../server/db';
 
-const DEFAULT_MODELS: Record<(typeof PROVIDERS)[number], string> = {
-  MINIMAX: 'MiniMax-M3.1-Flash',
-  NVIDIA: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-  REFLECTION: 'Beam-1.0-501B-A23B',
-  AMD: 'amd/Instella-3B-Instruct',
-  COARENA: 'coarena-auto',
-};
+const PROVIDERS = ['minimax', 'nvidia', 'reflection', 'amd', 'coarena'] as const;
 
-function hasRealKey(val: string | undefined): boolean {
-  return Boolean(val && val.trim() && val.trim() !== 'PENDING_SYNC');
-}
+export async function GET(request: Request): Promise<Response> {
+  const sqlInfo = getSqlEngineInfo();
+  const session = getSessionFromRequest(request);
 
-export function GET(): Response {
-  const configured = Object.fromEntries(
-    PROVIDERS.map((p) => [p.toLowerCase(), hasRealKey(process.env[`${p}_API_KEY`])]),
-  );
-  const models = Object.fromEntries(
-    PROVIDERS.map((p) => [p.toLowerCase(), process.env[`${p}_MODEL`] || DEFAULT_MODELS[p]]),
-  );
-  return Response.json({ ok: true, configured, models });
+  if (!session) {
+    const emptyConfigured = Object.fromEntries(PROVIDERS.map((p) => [p, false]));
+    return Response.json({
+      ok: true,
+      authenticated: false,
+      user: null,
+      sqlEngine: sqlInfo.engine,
+      persistentCloudSql: sqlInfo.persistentCloudSql,
+      configured: emptyConfigured,
+      keyHints: {},
+    });
+  }
+
+  const savedKeys = await listUserApiKeyMetadata(session.userId);
+  const configured: Record<string, boolean> = Object.fromEntries(PROVIDERS.map((p) => [p, false]));
+  const keyHints: Record<string, string> = {};
+  const models: Record<string, string> = {};
+  const baseUrls: Record<string, string> = {};
+
+  for (const row of savedKeys) {
+    configured[row.provider] = true;
+    keyHints[row.provider] = row.key_hint;
+    if (row.preferred_model) models[row.provider] = row.preferred_model;
+    if (row.base_url) baseUrls[row.provider] = row.base_url;
+  }
+
+  return Response.json({
+    ok: true,
+    authenticated: true,
+    user: session,
+    sqlEngine: sqlInfo.engine,
+    persistentCloudSql: sqlInfo.persistentCloudSql,
+    configured,
+    keyHints,
+    models,
+    baseUrls,
+  });
 }

@@ -10,19 +10,35 @@ import {
 } from './agents';
 import type { DiplomacyAndMayorEngine } from './diplomacy';
 import { MAX_SIM_YEARS, type SimCalendar, type SimulationHistoryLedger } from './history';
+import type { ArchivedChronicleSnapshot } from './recap';
 import { TOWN_SPECS, type BuiltWorld } from './town';
 import {
   RESOURCE_META,
+  type AccountState,
   type ProviderId,
   type ProviderOptionConfig,
+  type SavedSimulationSummary,
   type UniqueResourceType,
 } from './types';
+
+export type ProfileModalTab = 'account' | 'keys' | 'history';
 
 export interface HudCallbacks {
   onFocusTarget: (pos: THREE.Vector3, radius?: number) => void;
   onSetSpeed: (mult: number) => void;
   onTriggerSummitNow: () => void;
   onConcludeOrOpenRecap: () => void;
+  onAuthSessionChanged: () => Promise<void>;
+  onSaveSnapshotToProfile: () => Promise<void>;
+  onOpenArchivedSimulation: (snapshot: ArchivedChronicleSnapshot, createdAt: string) => void;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export class SimulationHUD {
@@ -33,8 +49,14 @@ export class SimulationHUD {
   private rightEl: HTMLElement;
   private modalBackdrop: HTMLElement;
   private concludeBtn: HTMLButtonElement;
+  private accountBtn: HTMLButtonElement;
   private focusBtns: HTMLButtonElement[] = [];
   private speedBtns: Map<number, HTMLButtonElement> = new Map();
+
+  private profileTab: ProfileModalTab = 'account';
+  private profileStatusMsg = '';
+  private profileStatusIsError = false;
+  private pastRuns: SavedSimulationSummary[] = [];
 
   constructor(
     private scene: THREE.Scene,
@@ -43,6 +65,7 @@ export class SimulationHUD {
     private diplomacy: DiplomacyAndMayorEngine,
     private history: SimulationHistoryLedger,
     private providerConfigs: Record<ProviderId, ProviderOptionConfig>,
+    private account: AccountState,
     private eventLogs: string[],
     private addLog: (msg: string) => void,
     private cb: HudCallbacks,
@@ -118,11 +141,11 @@ export class SimulationHUD {
     this.concludeBtn.onclick = () => this.cb.onConcludeOrOpenRecap();
     rightGroup.appendChild(this.concludeBtn);
 
-    const aiBtn = document.createElement('button');
-    aiBtn.className = 'hud-btn ai-btn';
-    aiBtn.textContent = '⚙️ AI Providers (5)';
-    aiBtn.onclick = () => this.openProviderModal();
-    rightGroup.appendChild(aiBtn);
+    this.accountBtn = document.createElement('button');
+    this.accountBtn.className = 'hud-btn ai-btn';
+    this.accountBtn.textContent = '🔐 Sign In / Key Vault';
+    this.accountBtn.onclick = () => this.openProfileModal(this.account.authenticated ? 'keys' : 'account');
+    rightGroup.appendChild(this.accountBtn);
 
     topbar.appendChild(leftGroup);
     topbar.appendChild(rightGroup);
@@ -139,7 +162,7 @@ export class SimulationHUD {
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
     hint.textContent =
-      'Drag: Orbit • Right-Drag / WASD: Pan • Scroll: Zoom • Sim ends automatically when 1 Town remains or 100 Years pass';
+      'Drag: Orbit • Right-Drag / WASD: Pan • Scroll: Zoom • Sign In to store private encrypted AI keys & save past 100-year runs';
     document.body.appendChild(hint);
 
     this.modalBackdrop = document.createElement('div');
@@ -147,6 +170,15 @@ export class SimulationHUD {
     document.body.appendChild(this.modalBackdrop);
 
     this.renderPanels();
+  }
+
+  refreshAccountButton() {
+    if (this.account.authenticated && this.account.username) {
+      const vaultCount = Object.values(this.providerConfigs).filter((c) => c.savedInVault).length;
+      this.accountBtn.textContent = `👤 @${this.account.username} (${vaultCount}/5 Keys)`;
+    } else {
+      this.accountBtn.textContent = '🔐 Sign In / Key Vault';
+    }
   }
 
   setSpeedIndicator(spd: number) {
@@ -172,6 +204,8 @@ export class SimulationHUD {
   }
 
   renderPanels() {
+    this.refreshAccountButton();
+
     const town = this.towns[this.selectedTownId];
     const spec = town.facilities.spec;
     const cfg = this.providerConfigs[spec.providerId];
@@ -184,8 +218,8 @@ export class SimulationHUD {
 
     const statusBadge = town.eliminated
       ? `🏴 Fallen in Year ${town.eliminatedYear}`
-      : cfg.configuredOnServer || cfg.sessionApiKey.trim()
-        ? '🟢 Live LLM Ready'
+      : cfg.savedInVault
+        ? `🔒 Your SQL Key (${cfg.keyHint})`
         : `🧠 Strategic AI (${cfg.doctrine})`;
 
     const selectorHtml = TOWN_SPECS.map((s) => {
@@ -217,11 +251,12 @@ export class SimulationHUD {
     const fallenBanner = town.eliminated
       ? `<div class="decree-box" style="border-left-color:#ef4444; background:rgba(239,68,68,0.14); color:#fecaca;">
            <strong>🏴 FALLEN REALM (Year ${town.eliminatedYear})</strong><br/>
-           ${town.eliminationReason ?? 'Overrun during frontier warfare.'}
+           ${escapeHtml(town.eliminationReason ?? 'Overrun during frontier warfare.')}
          </div>`
-      : `<div class="decree-box">${town.lastAiReason}</div>`;
+      : `<div class="decree-box">${escapeHtml(town.lastAiReason)}</div>`;
 
-    const controlsDisabled = town.eliminated || this.history.simEnded ? 'disabled style="opacity:0.45; pointer-events:none;"' : '';
+    const controlsDisabled =
+      town.eliminated || this.history.simEnded ? 'disabled style="opacity:0.45; pointer-events:none;"' : '';
 
     this.leftEl.innerHTML = `
       <div style="display:flex; gap:4px; flex-wrap:wrap;">${selectorHtml}</div>
@@ -231,9 +266,9 @@ export class SimulationHUD {
           <span class="provider-chip">${cfg.label}</span>
         </div>
         <div style="font-size:11.5px; color:#cbd5e1;">
-          👑 <strong>${spec.mayorName}</strong> • <span style="color:#94a3b8">${cfg.selectedModel}</span>
+          👑 <strong>${spec.mayorName}</strong> • <span style="color:#94a3b8">${escapeHtml(cfg.selectedModel)}</span>
         </div>
-        <div style="font-size:11px; color:#94a3b8;">${statusBadge} • Last: ${town.lastAiProviderUsed}</div>
+        <div style="font-size:11px; color:#94a3b8;">${escapeHtml(statusBadge)} • Last: ${escapeHtml(town.lastAiProviderUsed)}</div>
       </div>
 
       ${fallenBanner}
@@ -396,12 +431,12 @@ export class SimulationHUD {
         ? `<div class="log-entry" style="color:#94a3b8;">Weekly Summit convenes every Day 7 at the Central Rotunda (or click "Summit Now").</div>`
         : this.diplomacy.treaties
             .slice(0, 6)
-            .map((tr) => `<div class="log-entry"><strong>Wk ${tr.week} (${tr.type}):</strong> ${tr.summary}</div>`)
+            .map((tr) => `<div class="log-entry"><strong>Wk ${tr.week} (${tr.type}):</strong> ${escapeHtml(tr.summary)}</div>`)
             .join('');
 
     const logsHtml = this.eventLogs
       .slice(0, 12)
-      .map((l) => `<div class="log-entry">${l}</div>`)
+      .map((l) => `<div class="log-entry">${escapeHtml(l)}</div>`)
       .join('');
 
     this.rightEl.innerHTML = `
@@ -424,7 +459,154 @@ export class SimulationHUD {
     `;
   }
 
-  openProviderModal() {
+  // ==========================================================================
+  // Unified Account Login, Encrypted SQL Key Vault & Past Simulations Profile
+  // ==========================================================================
+
+  async openProfileModal(initialTab: ProfileModalTab = 'account') {
+    this.profileTab = initialTab;
+    this.profileStatusMsg = '';
+    this.profileStatusIsError = false;
+    this.modalBackdrop.classList.add('open');
+
+    if (initialTab === 'history' && this.account.authenticated) {
+      await this.fetchPastSimulations();
+    }
+    this.renderProfileModal();
+  }
+
+  private async fetchPastSimulations() {
+    try {
+      const res = await fetch('/api/simulations', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = (await res.json()) as { runs?: SavedSimulationSummary[] };
+        this.pastRuns = data.runs ?? [];
+      }
+    } catch {
+      this.pastRuns = [];
+    }
+  }
+
+  private renderProfileModal() {
+    if (!this.modalBackdrop.classList.contains('open')) return;
+
+    const sqlBadge =
+      this.account.sqlEngine === 'postgres'
+        ? '🟢 Cloud PostgreSQL Connected'
+        : this.account.persistentCloudSql
+          ? '🟢 Local SQLite (.data/ai-towns.sqlite)'
+          : '🟡 Ephemeral SQLite (/tmp) — Add Neon DATABASE_URL on Vercel for permanent cloud SQL';
+
+    const statusBanner = this.profileStatusMsg
+      ? `<div class="decree-box" style="border-left-color:${this.profileStatusIsError ? '#ef4444' : '#22c55e'}; background:${this.profileStatusIsError ? 'rgba(239,68,68,0.14)' : 'rgba(34,197,94,0.14)'}; color:${this.profileStatusIsError ? '#fecaca' : '#bbf7d0'};">
+           ${escapeHtml(this.profileStatusMsg)}
+         </div>`
+      : '';
+
+    let tabBodyHtml = '';
+    if (this.profileTab === 'account') {
+      tabBodyHtml = this.renderAccountTab(sqlBadge);
+    } else if (this.profileTab === 'keys') {
+      tabBodyHtml = this.renderKeysVaultTab();
+    } else {
+      tabBodyHtml = this.renderPastSimulationsTab();
+    }
+
+    this.modalBackdrop.innerHTML = `
+      <div class="ai-modal">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
+          <div>
+            <h3 style="margin:0; font-size:18px;">
+              ${this.account.authenticated ? `👤 @${escapeHtml(this.account.username ?? '')} — Profile, Encrypted Key Vault & History` : '🔐 Account Sign In, Private Key Vault & Simulation History'}
+            </h3>
+            <p style="margin:4px 0 0; font-size:12px; color:#94a3b8;">
+              Zero public API keys: your personal provider keys are encrypted with AES-256-GCM in SQL and only usable by your logged-in session.
+            </p>
+          </div>
+          <button class="hud-btn" id="close-profile-modal">✕ Close</button>
+        </div>
+
+        <div class="recap-tabs">
+          <button class="recap-tab-btn ${this.profileTab === 'account' ? 'active' : ''}" data-ptab="account">
+            👤 Account
+          </button>
+          <button class="recap-tab-btn ${this.profileTab === 'keys' ? 'active' : ''}" data-ptab="keys">
+            🔐 Encrypted AI Keys (5)
+          </button>
+          <button class="recap-tab-btn ${this.profileTab === 'history' ? 'active' : ''}" data-ptab="history">
+            📜 Past Simulations
+          </button>
+        </div>
+
+        ${statusBanner}
+        ${tabBodyHtml}
+      </div>
+    `;
+
+    this.bindProfileModalEvents();
+  }
+
+  private renderAccountTab(sqlBadge: string): string {
+    if (this.account.authenticated) {
+      const vaultCount = Object.values(this.providerConfigs).filter((c) => c.savedInVault).length;
+      return `
+        <div class="recap-story-card" style="--card-accent: #22c55e;">
+          <div class="story-card-meta">
+            <span class="story-badge" style="color:#86efac;">● SIGNED IN</span>
+            <span class="story-date">${escapeHtml(sqlBadge)}</span>
+          </div>
+          <h3 class="story-title">Welcome, @${escapeHtml(this.account.username ?? '')}</h3>
+          <p class="story-body-text">
+            You have <strong>${vaultCount} / 5</strong> encrypted AI provider keys stored in your private SQL vault.
+            Completed 100-year or last-town-standing simulations are automatically archived to your profile.
+          </p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+            <button class="hud-btn ai-btn" data-ptab="keys">🔐 Manage My 5 AI Keys</button>
+            <button class="hud-btn summit-btn" data-ptab="history">📜 View Saved Simulations</button>
+            <button class="hud-btn" id="logout-account-btn" style="border-color:rgba(239,68,68,0.5); color:#fca5a5;">🚪 Sign Out</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:14px;">
+        <div class="provider-card" style="border-top: 3px solid #38bdf8; padding:16px;">
+          <strong style="font-size:15px; color:#f8fafc;">Sign In or Create Account</strong>
+          <span style="font-size:11.5px; color:#94a3b8;">${escapeHtml(sqlBadge)}</span>
+
+          <label style="margin-top:6px;">Username
+            <input type="text" id="auth-username" placeholder="e.g. commander_erik" autocomplete="username" />
+          </label>
+          <label>Password (min 6 chars)
+            <input type="password" id="auth-password" placeholder="••••••••" autocomplete="current-password" />
+          </label>
+
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <button class="hud-btn active" id="btn-do-login" style="flex:1; padding:8px;">Sign In</button>
+            <button class="hud-btn ai-btn" id="btn-do-register" style="flex:1; padding:8px;">Create Account</button>
+          </div>
+        </div>
+
+        <div class="provider-card" style="border-top: 3px solid #a855f7; padding:16px;">
+          <strong style="font-size:15px; color:#f8fafc;">Why Create an Account?</strong>
+          <ul style="margin:6px 0 0; padding-left:18px; font-size:12.5px; color:#cbd5e1; line-height:1.55;">
+            <li><strong>Private Encrypted Keys:</strong> Save your personal MiniMax.io, NVIDIA, Reflection.ai, AMD AI, and CoArena.ai keys encrypted with AES-256-GCM in SQL—never exposed publicly.</li>
+            <li><strong>Simulation History Archive:</strong> Automatically save every 100-year or last-town-standing chronicle to your profile and replay the interactive War & Treaty cards anytime.</li>
+            <li><strong>Free Guest Mode:</strong> Play anytime without signing in using the built-in Strategic AI Doctrines.</li>
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderKeysVaultTab(): string {
+    const authNotice = !this.account.authenticated
+      ? `<div class="decree-box">
+           🔒 <strong>Guest Mode:</strong> You can customize local Models & Strategic Doctrines below, or <a href="#" id="jump-login-link" style="color:#38bdf8;">Sign In / Create an Account</a> to save encrypted API keys in SQL.
+         </div>`
+      : '';
+
     const cardsHtml = TOWN_SPECS.map((spec) => {
       const cfg = this.providerConfigs[spec.providerId];
       const modelOpts = cfg.modelOptions
@@ -437,9 +619,9 @@ export class SimulationHUD {
       return `
         <div class="provider-card" style="border-top: 3px solid ${spec.hexColor};">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong style="color:${spec.hexColor}; font-size:14px;">${cfg.label}</strong>
-            <span style="font-size:11px; color:${cfg.configuredOnServer ? '#4ade80' : '#94a3b8'};">
-              ${cfg.configuredOnServer ? '● Server .env Key Set' : '○ No .env Key'}
+            <strong style="color:${spec.hexColor}; font-size:14px;">${escapeHtml(cfg.label)}</strong>
+            <span style="font-size:11px; color:${cfg.savedInVault ? '#4ade80' : '#94a3b8'};">
+              ${cfg.savedInVault ? `🔒 SQL (${escapeHtml(cfg.keyHint)})` : '○ No Key Saved'}
             </span>
           </div>
           <div style="font-size:11.5px; color:#cbd5e1;">Town: <strong>${spec.name}</strong> (${spec.mayorName})</div>
@@ -447,39 +629,174 @@ export class SimulationHUD {
           <label>Model Preset
             <select data-p="${cfg.id}" data-field="modelPreset">${modelOpts}</select>
           </label>
-          <label>Custom Model ID (optional override)
-            <input type="text" data-p="${cfg.id}" data-field="customModel" value="${cfg.selectedModel}" />
+          <label>Custom Model ID
+            <input type="text" data-p="${cfg.id}" data-field="customModel" value="${escapeHtml(cfg.selectedModel)}" />
           </label>
           <label>Strategic AI Doctrine
             <select data-p="${cfg.id}" data-field="doctrine">${doctrines}</select>
           </label>
-          <label>Session API Key (optional, sent only to local /api/llm)
-            <input type="password" data-p="${cfg.id}" data-field="apiKey" placeholder="Paste ${cfg.id.toUpperCase()}_API_KEY..." value="${cfg.sessionApiKey}" />
-          </label>
-          <label>Base URL
-            <input type="text" data-p="${cfg.id}" data-field="baseUrl" placeholder="${cfg.defaultBaseUrl}" value="${cfg.customBaseUrl}" />
+          ${
+            this.account.authenticated
+              ? `<label>Personal API Key (AES-256-GCM encrypted in SQL)
+                   <input type="password" data-p="${cfg.id}" data-field="apiKey" placeholder="${cfg.savedInVault ? `Leave blank to keep ${escapeHtml(cfg.keyHint)}` : `Paste your ${cfg.id.toUpperCase()} key...`}" value="" />
+                 </label>
+                 ${
+                   cfg.savedInVault
+                     ? `<label style="flex-direction:row; align-items:center; gap:6px; color:#fca5a5; cursor:pointer;">
+                          <input type="checkbox" data-p="${cfg.id}" data-field="clearKey" /> Remove saved key from SQL
+                        </label>`
+                     : ''
+                 }`
+              : ''
+          }
+          <label>Custom Base URL (optional)
+            <input type="text" data-p="${cfg.id}" data-field="baseUrl" placeholder="${escapeHtml(cfg.defaultBaseUrl)}" value="${escapeHtml(cfg.customBaseUrl)}" />
           </label>
         </div>
       `;
     }).join('');
 
-    this.modalBackdrop.innerHTML = `
-      <div class="ai-modal">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <div>
-            <h3 style="margin:0; font-size:18px;">5-Town AI Mayor Providers & Model Options</h3>
-            <p style="margin:4px 0 0; font-size:12px; color:#94a3b8;">
-              Configure MiniMax.io, NVIDIA, Reflection.ai, AMD AI, and CoArena.ai. Mayors seamlessly use live LLM calls when keys are set and fall back to their Strategic Doctrine otherwise.
-            </p>
-          </div>
-          <button class="hud-btn" id="close-ai-modal">✕ Save & Close</button>
-        </div>
-        <div class="provider-cards">${cardsHtml}</div>
+    return `
+      ${authNotice}
+      <div class="provider-cards">${cardsHtml}</div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="hud-btn active" id="save-vault-keys-btn" style="padding:8px 18px;">
+          ${this.account.authenticated ? '💾 Encrypt & Save Keys to SQL Vault' : '💾 Apply Local Doctrine & Model Options'}
+        </button>
       </div>
     `;
+  }
 
-    this.modalBackdrop.classList.add('open');
+  private renderPastSimulationsTab(): string {
+    if (!this.account.authenticated) {
+      return `
+        <div class="recap-story-card" style="--card-accent: #a855f7;">
+          <h3 class="story-title">Sign In to Track Your Past Simulations</h3>
+          <p class="story-body-text">
+            Logged-in commanders have every completed 100-year or last-town-standing run saved to SQL so you can revisit wars, causes, treaties, and civilization scorecards anytime.
+          </p>
+          <div><button class="hud-btn ai-btn" data-ptab="account">🔐 Go to Sign In / Register</button></div>
+        </div>
+      `;
+    }
 
+    const runsCards =
+      this.pastRuns.length === 0
+        ? `<div class="recap-story-card" style="--card-accent: #64748b;">
+             <p class="story-body-text">No saved simulation chronicles yet. Finish a simulation (or click "Save Current Simulation Snapshot" below) to archive it to your SQL profile!</p>
+           </div>`
+        : this.pastRuns
+            .map(
+              (r) => `
+              <div class="recap-story-card" style="--card-accent: #38bdf8;">
+                <div class="story-card-meta">
+                  <span class="story-badge">${r.end_reason === 'last_town_standing' ? '🏆 SOLE SURVIVOR' : r.end_reason === 'hundred_years_reached' ? '⏳ 100 YEARS' : '📜 SNAPSHOT'}</span>
+                  <span class="story-date">${escapeHtml(r.created_at.slice(0, 16).replace('T', ' '))}</span>
+                </div>
+                <h3 class="story-title">${escapeHtml(r.title)}</h3>
+                <p class="story-body-text">${escapeHtml(r.epilogue)}</p>
+                <div class="story-metrics-row">
+                  <span class="story-metric-pill">Winner: <strong>${escapeHtml(r.winner_town)} (${escapeHtml(r.winner_provider)})</strong></span>
+                  <span class="story-metric-pill">Duration: <strong>${r.years_elapsed} Yrs (${r.weeks_elapsed} Wks)</strong></span>
+                  <span class="story-metric-pill">Wars: <strong>${r.wars_count}</strong></span>
+                  <span class="story-metric-pill">Treaties: <strong>${r.treaties_count}</strong></span>
+                  <span class="story-metric-pill">Survivors: <strong>${r.surviving_count}/5</strong></span>
+                </div>
+                <div class="story-card-footer" style="gap:6px;">
+                  <button class="hud-btn active" data-open-run="${r.id}">📖 Open Interactive Recap</button>
+                  <button class="hud-btn" data-del-run="${r.id}" style="color:#fca5a5;">🗑️</button>
+                </div>
+              </div>
+            `,
+            )
+            .join('');
+
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span style="font-size:12.5px; color:#cbd5e1;">Saved Chronicles for <strong>@${escapeHtml(this.account.username ?? '')}</strong> (${this.pastRuns.length})</span>
+        <button class="hud-btn summit-btn" id="save-current-run-btn">💾 Save Current Simulation Snapshot</button>
+      </div>
+      <div class="recap-cards-grid">${runsCards}</div>
+    `;
+  }
+
+  private bindProfileModalEvents() {
+    this.modalBackdrop.querySelector('#close-profile-modal')?.addEventListener('click', () => {
+      this.modalBackdrop.classList.remove('open');
+    });
+    this.modalBackdrop.onclick = (ev) => {
+      if (ev.target === this.modalBackdrop) this.modalBackdrop.classList.remove('open');
+    };
+
+    this.modalBackdrop.querySelectorAll<HTMLElement>('[data-ptab]').forEach((el) => {
+      el.onclick = async (e) => {
+        e.preventDefault();
+        this.profileTab = el.dataset.ptab as ProfileModalTab;
+        this.profileStatusMsg = '';
+        if (this.profileTab === 'history' && this.account.authenticated) {
+          await this.fetchPastSimulations();
+        }
+        this.renderProfileModal();
+      };
+    });
+
+    this.modalBackdrop.querySelector('#jump-login-link')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.profileTab = 'account';
+      this.renderProfileModal();
+    });
+
+    // Sign In / Register Handlers
+    const submitAuth = async (action: 'login' | 'register') => {
+      const uInp = this.modalBackdrop.querySelector<HTMLInputElement>('#auth-username');
+      const pInp = this.modalBackdrop.querySelector<HTMLInputElement>('#auth-password');
+      const username = uInp?.value.trim() ?? '';
+      const password = pInp?.value ?? '';
+
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action, username, password }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        this.profileStatusIsError = true;
+        this.profileStatusMsg = data.error ?? 'Authentication failed.';
+        this.renderProfileModal();
+        return;
+      }
+
+      await this.cb.onAuthSessionChanged();
+      this.profileStatusIsError = false;
+      this.profileStatusMsg =
+        action === 'register'
+          ? 'Account created and signed in! Add your encrypted AI keys below.'
+          : 'Signed in! Your encrypted key vault and past simulations are loaded.';
+      this.profileTab = 'keys';
+      this.renderPanels();
+      this.renderProfileModal();
+    };
+
+    this.modalBackdrop.querySelector('#btn-do-login')?.addEventListener('click', () => void submitAuth('login'));
+    this.modalBackdrop.querySelector('#btn-do-register')?.addEventListener('click', () => void submitAuth('register'));
+
+    this.modalBackdrop.querySelector('#logout-account-btn')?.addEventListener('click', async () => {
+      await fetch('/api/auth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+      await this.cb.onAuthSessionChanged();
+      this.pastRuns = [];
+      this.profileStatusIsError = false;
+      this.profileStatusMsg = 'Signed out cleanly.';
+      this.renderPanels();
+      this.renderProfileModal();
+    });
+
+    // Preset -> Custom Model Sync
     this.modalBackdrop.querySelectorAll<HTMLSelectElement>('select[data-field="modelPreset"]').forEach((sel) => {
       sel.onchange = () => {
         const pid = sel.dataset.p!;
@@ -490,7 +807,16 @@ export class SimulationHUD {
       };
     });
 
-    const saveAndClose = () => {
+    // Save Encrypted Keys to SQL Vault
+    this.modalBackdrop.querySelector('#save-vault-keys-btn')?.addEventListener('click', async () => {
+      const entries: {
+        provider: string;
+        apiKey?: string;
+        clearKey?: boolean;
+        preferredModel?: string;
+        baseUrl?: string;
+      }[] = [];
+
       for (const spec of TOWN_SPECS) {
         const cfg = this.providerConfigs[spec.providerId];
         const modelInp = this.modalBackdrop.querySelector<HTMLInputElement>(
@@ -502,22 +828,85 @@ export class SimulationHUD {
         const keyInp = this.modalBackdrop.querySelector<HTMLInputElement>(
           `input[data-p="${cfg.id}"][data-field="apiKey"]`,
         );
+        const clearChk = this.modalBackdrop.querySelector<HTMLInputElement>(
+          `input[data-p="${cfg.id}"][data-field="clearKey"]`,
+        );
         const urlInp = this.modalBackdrop.querySelector<HTMLInputElement>(
           `input[data-p="${cfg.id}"][data-field="baseUrl"]`,
         );
 
         if (modelInp?.value.trim()) cfg.selectedModel = modelInp.value.trim();
         if (docSel?.value) cfg.doctrine = docSel.value as ProviderOptionConfig['doctrine'];
-        if (keyInp) cfg.sessionApiKey = keyInp.value.trim();
         if (urlInp) cfg.customBaseUrl = urlInp.value.trim();
-      }
-      this.modalBackdrop.classList.remove('open');
-      this.renderPanels();
-    };
 
-    this.modalBackdrop.querySelector('#close-ai-modal')?.addEventListener('click', saveAndClose);
-    this.modalBackdrop.onclick = (ev) => {
-      if (ev.target === this.modalBackdrop) saveAndClose();
-    };
+        entries.push({
+          provider: cfg.id,
+          apiKey: keyInp?.value.trim() || undefined,
+          clearKey: Boolean(clearChk?.checked),
+          preferredModel: cfg.selectedModel,
+          baseUrl: cfg.customBaseUrl,
+        });
+      }
+
+      if (this.account.authenticated) {
+        const res = await fetch('/api/keys', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ entries }),
+        });
+        if (!res.ok) {
+          this.profileStatusIsError = true;
+          this.profileStatusMsg = 'Failed to save encrypted keys to SQL.';
+          this.renderProfileModal();
+          return;
+        }
+        await this.cb.onAuthSessionChanged();
+        this.profileStatusIsError = false;
+        this.profileStatusMsg = 'Encrypted keys & model preferences saved to your private SQL vault!';
+        this.renderPanels();
+        this.renderProfileModal();
+      } else {
+        this.modalBackdrop.classList.remove('open');
+        this.renderPanels();
+      }
+    });
+
+    // Past Simulations History Actions
+    this.modalBackdrop.querySelector('#save-current-run-btn')?.addEventListener('click', async () => {
+      await this.cb.onSaveSnapshotToProfile();
+      await this.fetchPastSimulations();
+      this.profileStatusIsError = false;
+      this.profileStatusMsg = 'Saved current simulation chronicle to your SQL profile!';
+      this.renderProfileModal();
+    });
+
+    this.modalBackdrop.querySelectorAll<HTMLButtonElement>('[data-open-run]').forEach((btn) => {
+      btn.onclick = async () => {
+        const runId = Number(btn.dataset.openRun);
+        const res = await fetch(`/api/simulations?id=${runId}`, { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          run?: { chronicle_json: string; created_at: string };
+        };
+        if (data.run?.chronicle_json) {
+          const parsed = JSON.parse(data.run.chronicle_json) as ArchivedChronicleSnapshot;
+          this.modalBackdrop.classList.remove('open');
+          this.cb.onOpenArchivedSimulation(parsed, data.run.created_at);
+        }
+      };
+    });
+
+    this.modalBackdrop.querySelectorAll<HTMLButtonElement>('[data-del-run]').forEach((btn) => {
+      btn.onclick = async () => {
+        const runId = Number(btn.dataset.delRun);
+        await fetch(`/api/simulations?id=${runId}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+        });
+        await this.fetchPastSimulations();
+        this.renderProfileModal();
+      };
+    });
   }
 }

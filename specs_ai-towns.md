@@ -3,16 +3,13 @@
 ## Problem Statement
 A browser-based 3D multi-town simulation where 5 AI Mayors (each powered by a distinct AI provider: **MiniMax.io**, **NVIDIA**, **Reflection.ai**, **AMD AI**, and **CoArena.ai**) govern 5 neighboring towns on a shared map across a **100-year historical horizon**, managing survival needs (eating, sleeping, health, hygiene), directing scripted worker NPCs, trading unique town resources at weekly central council summits, expanding housing (including cross-border territorial encroachment & disputes), and waging wars until **only 1 town remains** or **100 years elapse**—concluding with an interactive card-based chronicle recap.
 
-## Architecture & Mechanics (v0.3.0)
-- **5 AI Providers & Model Options (`api/llm.ts`, `api/health.ts`, `src/types.ts`, `src/ui.ts`)**:
-  - `MINIMAX` (`minimax.io`), `NVIDIA` (`nvidia`), `REFLECTION` (`reflection.ai`), `AMD` (`amd ai`), and `COARENA` (`coarena.ai`).
-  - Live OpenAI-compatible relay with per-mayor model preset selection, custom model/base-URL overrides, optional session API keys, and autonomous Strategic Doctrine fallback when keys aren't configured.
-- **Remade Procedural 3D Models (`src/models.ts`)**:
-  - **5 House Architectures**: `cottage`, `timber`, `stone`, `loft`, and `manor` with foundations, pitched gable roofs, chimneys, porches, faction banners, and night-glowing windows.
-  - **Survival & Menial Work Models**: Outdoor Cookhouse & Dining Hearth, Farm Plots with dynamically scaling crops, Wild Forage Groves, Sanitation/Wash Stations + Waste Piles, Barracks & Weapon Racks, Territory Dispute Markers, Articulated Characters with task tools/weapons, 5 Unique Resource Facilities, and the Grand Central Council Rotunda at `(0,0,0)`.
-- **100-Year Seasonal Calendar, Town Conquest & End-of-Era Triggers (`src/history.ts`, `src/agents.ts`, `src/diplomacy.ts`, `src/main.ts`)**:
-  - 4 seasonal weeks per year (`Spring`, `Summer`, `Autumn`, `Winter`) with fixed-substep fast-forward up to `60x`.
-  - Besieging armies fight enemy defenders, raze structures, and topple rival Mayors to conquer towns (or towns collapse under severe famine), dimming fallen borders into ruins.
-  - Automatically halts simulation when **only 1 surviving town remains** or **Year 100 completes**, synthesizing an optional live LLM Grand Chronicler epilogue.
-- **Interactive Separated-Cards Era Recap (`src/recap.ts`, `src/style.css`)**:
-  - Displays a Hero Victory/Century Card, KPI stat cards, interactive category tabs (`Overview`, `Wars & Why`, `Conquests & Disputes`, `Treaties & Booms`, `5 AI Towns Scorecard`), per-town filter chips, live search, separated **War Dossier Cards** explaining *why* each war started (Border Encroachment, Territorial Retaliation, Summit Breakdown, Resource Scarcity, Militarist Expansion), Markdown chronicle export, and 3D battlefield camera peeking.
+## Architecture & Security (v0.4.0)
+- **Zero Public Server API Keys (`api/llm.ts`, `api/health.ts`)**:
+  - Global environment provider API keys are completely disabled so public website visitors can never spend server credits.
+  - Guests play for free using the built-in Strategic AI Doctrines; `POST /api/llm` strictly requires a signed `HttpOnly` user session (`401 Unauthorized` otherwise) and only decrypts that logged-in user's own SQL-stored key.
+- **SQL User Accounts, AES-256-GCM Key Vault & Past Simulations Profile (`server/db.ts`, `server/crypto.ts`, `api/auth.ts`, `api/keys.ts`, `api/simulations.ts`, `migrations/001_init_accounts_keys_simulations.sql`)**:
+  - Dual-driver SQL layer supporting **Neon Serverless PostgreSQL** (`@neondatabase/serverless` via `DATABASE_URL` / `POSTGRES_URL`) in production and Node's built-in `node:sqlite` locally.
+  - Passwords hashed with `scrypt` + random 16-byte salt; personal provider API keys encrypted at rest with **AES-256-GCM** (`APP_ENCRYPTION_SECRET`) and surfaced to the owner only as masked hints (`sk-••••9876`).
+  - Completed 100-year or last-town-standing simulations are saved to `simulation_runs` in SQL so users can browse their profile history and re-open any past run's full interactive card-based recap.
+- **Remade Procedural 3D Models & 5-Town Pentagon World (`src/models.ts`, `src/town.ts`)**:
+  - 5 house styles (`cottage`, `timber`, `stone`, `loft`, `manor`), cookhouse hearths, growing farm plots, forage groves, wash stations + waste piles, barracks, territory dispute markers, 5 unique resource facilities, articulated characters with tools/weapons, and the Central Council Rotunda.
