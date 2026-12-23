@@ -12,11 +12,20 @@ const SESSION_COOKIE = 'ai_towns_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
 function getMasterKey(): Buffer {
-  const raw =
+  const explicit = process.env.APP_ENCRYPTION_SECRET?.trim();
+  if (explicit && explicit.length >= 16) {
+    return createHash('sha256').update(explicit).digest();
+  }
+  if (process.env.VERCEL) {
+    throw new Error(
+      'APP_ENCRYPTION_SECRET is not set (or shorter than 16 chars) in the serverless environment. ' +
+        'Set it in the Vercel project env — a strong random value — before using auth or the key vault.',
+    );
+  }
+  const devFallback =
     process.env.APP_ENCRYPTION_SECRET?.trim() ||
-    process.env.DATABASE_URL?.trim() ||
     'ai-towns-local-dev-only-secret-key-do-not-use-in-prod';
-  return createHash('sha256').update(raw).digest(); // 32 bytes for AES-256-GCM
+  return createHash('sha256').update(devFallback).digest();
 }
 
 /**

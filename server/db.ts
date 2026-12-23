@@ -143,6 +143,13 @@ async function getPgClient() {
 async function getSqliteClient(): Promise<SqliteDatabaseLike> {
   if (sqliteDb) return sqliteDb;
 
+  if (process.env.VERCEL) {
+    throw new Error(
+      'DATABASE_URL is not configured. Vercel serverless functions cannot use node:sqlite; ' +
+        'set DATABASE_URL (or POSTGRES_URL / DATABASE_URL_POOLED) in the Vercel project env to a Neon/Postgres connection string.',
+    );
+  }
+
   const sqliteMod = (await import('node:sqlite')) as unknown as {
     DatabaseSync: new (path: string) => SqliteDatabaseLike;
   };
