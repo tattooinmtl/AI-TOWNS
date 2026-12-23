@@ -41,6 +41,11 @@ interface CallOverrides {
   baseUrl?: string;
 }
 
+function cleanEnvKey(val: string | undefined): string {
+  const t = val?.trim() ?? '';
+  return t === 'PENDING_SYNC' ? '' : t;
+}
+
 async function callProvider(
   name: ProviderName,
   messages: ChatMessage[],
@@ -49,7 +54,7 @@ async function callProvider(
   signal: AbortSignal,
   overrides?: CallOverrides,
 ): Promise<{ text: string; modelUsed: string }> {
-  const key = overrides?.apiKey?.trim() || process.env[`${name}_API_KEY`];
+  const key = overrides?.apiKey?.trim() || cleanEnvKey(process.env[`${name}_API_KEY`]);
   if (!key) throw new Error('no key configured');
   const base = overrides?.baseUrl?.trim() || process.env[`${name}_BASE_URL`] || DEFAULT_BASE[name];
   if (!base) throw new Error('no base URL configured');
@@ -108,7 +113,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     for (const name of order) {
       const isPrimary = name === validRequested;
-      const hasKey = Boolean((isPrimary && body.apiKey?.trim()) || process.env[`${name}_API_KEY`]);
+      const hasKey = Boolean((isPrimary && body.apiKey?.trim()) || cleanEnvKey(process.env[`${name}_API_KEY`]));
       if (!hasKey) {
         attempts.push(`${name.toLowerCase()}: missing API key`);
         continue;

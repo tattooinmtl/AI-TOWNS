@@ -9,9 +9,13 @@ const DEFAULT_MODELS: Record<(typeof PROVIDERS)[number], string> = {
   COARENA: 'coarena-auto',
 };
 
+function hasRealKey(val: string | undefined): boolean {
+  return Boolean(val && val.trim() && val.trim() !== 'PENDING_SYNC');
+}
+
 export function GET(): Response {
   const configured = Object.fromEntries(
-    PROVIDERS.map((p) => [p.toLowerCase(), Boolean(process.env[`${p}_API_KEY`])]),
+    PROVIDERS.map((p) => [p.toLowerCase(), hasRealKey(process.env[`${p}_API_KEY`])]),
   );
   const models = Object.fromEntries(
     PROVIDERS.map((p) => [p.toLowerCase(), process.env[`${p}_MODEL`] || DEFAULT_MODELS[p]]),
