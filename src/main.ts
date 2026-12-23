@@ -12,9 +12,14 @@ import {
   SimulationHistoryLedger,
   type SimEndReason,
 } from './history';
-import { EndOfSimRecapUI } from './recap';
+import { EndOfSimRecapUI, serializeChronicleSnapshot } from './recap';
 import { buildFiveTownsWorld, TOWN_SPECS, updateWorldLighting } from './town';
-import { PROVIDER_CATALOG, type ProviderId, type ProviderOptionConfig } from './types';
+import {
+  PROVIDER_CATALOG,
+  type AccountState,
+  type ProviderId,
+  type ProviderOptionConfig,
+} from './types';
 import { SimulationHUD } from './ui';
 
 const app = document.getElementById('app')!;
@@ -93,30 +98,37 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Build the 5-Town World, Agents, History Ledger, Providers & Diplomacy
+// Build the 5-Town World, Agents, History Ledger, Account State, Providers & Diplomacy
 const world = buildFiveTownsWorld(scene);
 const towns = createInitialTownStates(scene, world);
 const history = new SimulationHistoryLedger();
 const diplomacy = new DiplomacyAndMayorEngine();
 
+const accountState: AccountState = {
+  authenticated: false,
+  userId: null,
+  username: null,
+  sqlEngine: 'sqlite',
+  persistentCloudSql: true,
+};
+
 const providerConfigs: Record<ProviderId, ProviderOptionConfig> = {
-  minimax: { ...PROVIDER_CATALOG.minimax, configuredOnServer: false },
-  nvidia: { ...PROVIDER_CATALOG.nvidia, configuredOnServer: false },
-  reflection: { ...PROVIDER_CATALOG.reflection, configuredOnServer: false },
-  amd: { ...PROVIDER_CATALOG.amd, configuredOnServer: false },
-  coarena: { ...PROVIDER_CATALOG.coarena, configuredOnServer: false },
+  minimax: { ...PROVIDER_CATALOG.minimax, savedInVault: false, keyHint: '' },
+  nvidia: { ...PROVIDER_CATALOG.nvidia, savedInVault: false, keyHint: '' },
+  reflection: { ...PROVIDER_CATALOG.reflection, savedInVault: false, keyHint: '' },
+  amd: { ...PROVIDER_CATALOG.amd, savedInVault: false, keyHint: '' },
+  coarena: { ...PROVIDER_CATALOG.coarena, savedInVault: false, keyHint: '' },
 };
 
 const eventLogs: string[] = [
   '🌍 Year 1, Spring: 5 AI Towns founded around the Central Council Rotunda (MiniMax.io, NVIDIA, Reflection.ai, AMD AI, CoArena.ai).',
-  '🌾 Scripted workers began farming, foraging, cooking meals, cleaning streets, and extracting unique resources.',
+  '🔒 Public keys disabled — Sign In to unlock your private SQL-encrypted AI keys & profile simulation history.',
 ];
 const addLog = (msg: string) => {
   eventLogs.unshift(msg);
   if (eventLogs.length > 50) eventLogs.length = 50;
 };
 
-// Record Founding Milestone Card so the Chronicle starts from Year 1
 history.recordEvent({
   category: 'milestone',
   icon: '🌍',
@@ -135,7 +147,6 @@ history.recordEvent({
   mapPos: { x: 0, z: 0 },
 });
 
-// Calendar State: 1 in-game Day = 16 real seconds at 1x speed; 4 seasonal weeks (28 days) = 1 Year; 100 Years max!
 const SECONDS_PER_DAY = 16;
 let simTimeSeconds = 3;
 let lastDayNumber = 1;
@@ -165,7 +176,98 @@ function pickLeadingTown(allTowns: TownSimState[]): TownSimState | null {
   return best;
 }
 
-const recapUI = new EndOfSimRecapUI(towns, history, providerConfigs, {
+async function saveSimulationToUserProfile(): Promise<void> {
+  if (!accountState.authenticated) return;
+  const leader =
+    history.winnerTownId !== null ? towns[history.winnerTownId] : pickLeadingTown(towns);
+  const leaderSpec = leader?.facilities.spec;
+  const survivorsCount = towns.filter((t) => !t.eliminated).length;
+  const totalTreaties =
+    Math.floor(history.townStats.reduce((s, t) => s + t.treatiesSigned, 0) / 2) +
+    Math.floor(history.townStats.reduce((s, t) => s + t.tradesCompleted, 0) / 2);
+
+  const title =
+    history.endReason === 'last_town_standing' && leaderSpec
+      ? `${leaderSpec.name} Sole Victory (Yr ${history.currentYear})`
+      : history.endReason === 'hundred_years_reached' && leaderSpec
+        ? `100-Year Era — Led by ${leaderSpec.name}`
+        : `Year ${history.currentYear} Realm Chronicle`;
+
+  const epilogue =
+    history.aiHistorianEpilogue ||
+    `Simulated ${Math.min(100, history.currentYear)} years (${history.currentWeek} weeks) with ${history.wars.length} wars and ${totalTreaties} pacts.`;
+
+  try {
+    const res = await fetch('/api/simulations', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title,
+        endReason: history.endReason ?? 'manual_conclude',
+        yearsElapsed: Math.min(100, history.currentYear),
+        weeksElapsed: history.currentWeek,
+        winnerTown: leaderSpec?.name ?? 'None',
+        winnerProvider: leaderSpec?.providerId ?? 'none',
+        survivingCount: survivorsCount,
+        warsCount: history.wars.length,
+        treatiesCount: totalTreaties,
+        epilogue,
+        chronicle: serializeChronicleSnapshot(history),
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { id?: number };
+      if (data.id) {
+        recapUI.savedRunId = data.id;
+        addLog(`💾 Simulation chronicle saved to @${accountState.username}'s SQL profile (#${data.id}).`);
+      }
+    }
+  } catch {
+    // Ignore transient network errors
+  }
+}
+
+async function syncAccountAndVaultFromServer(): Promise<void> {
+  try {
+    const res = await fetch('/api/health', { credentials: 'same-origin' });
+    if (!res.ok) return;
+    const h = (await res.json()) as {
+      authenticated?: boolean;
+      user?: { userId: number; username: string } | null;
+      sqlEngine?: 'postgres' | 'sqlite';
+      persistentCloudSql?: boolean;
+      configured?: Record<string, boolean>;
+      keyHints?: Record<string, string>;
+      models?: Record<string, string>;
+      baseUrls?: Record<string, string>;
+    };
+
+    accountState.authenticated = Boolean(h.authenticated && h.user);
+    accountState.userId = h.user?.userId ?? null;
+    accountState.username = h.user?.username ?? null;
+    accountState.sqlEngine = h.sqlEngine ?? 'sqlite';
+    accountState.persistentCloudSql = Boolean(h.persistentCloudSql);
+
+    for (const pid of Object.keys(providerConfigs) as ProviderId[]) {
+      providerConfigs[pid].savedInVault = Boolean(h.configured?.[pid]);
+      providerConfigs[pid].keyHint = h.keyHints?.[pid] ?? '';
+      if (h.models?.[pid]) providerConfigs[pid].selectedModel = h.models[pid];
+      if (h.baseUrls?.[pid] !== undefined) providerConfigs[pid].customBaseUrl = h.baseUrls[pid];
+    }
+
+    // If simulation already ended as a guest and user just logged in, auto-save the finished run!
+    if (accountState.authenticated && history.simEnded && recapUI.savedRunId === null) {
+      await saveSimulationToUserProfile();
+    }
+  } catch {
+    // Local static mode fallback
+  }
+}
+
+let hud!: SimulationHUD;
+
+const recapUI = new EndOfSimRecapUI(towns, history, providerConfigs, accountState, {
   onInspectMapAt: (pos, radius = 28) => {
     desiredTarget.copy(pos);
     desiredRadius = radius;
@@ -174,11 +276,17 @@ const recapUI = new EndOfSimRecapUI(towns, history, providerConfigs, {
   onRestartSimulation: () => {
     window.location.reload();
   },
+  onOpenAuthProfile: (tab) => {
+    void hud.openProfileModal(tab);
+  },
+  onSaveRunToProfile: async () => {
+    await saveSimulationToUserProfile();
+  },
 });
 
 function concludeSimulation(reason: SimEndReason) {
   if (history.simEnded) {
-    recapUI.open();
+    recapUI.openLiveRecap();
     return;
   }
 
@@ -246,19 +354,22 @@ function concludeSimulation(reason: SimEndReason) {
   hud.setSpeedIndicator(0);
   hud.updateClock(computeCalendar(Math.floor(simTimeSeconds / SECONDS_PER_DAY)), 0.35);
   hud.renderPanels();
-  recapUI.open();
+  recapUI.openLiveRecap();
 
-  // Optional live AI Historian synthesis if any provider has an active API key
+  // Auto-save to user's SQL profile if logged in!
+  if (accountState.authenticated && recapUI.savedRunId === null) {
+    void saveSimulationToUserProfile().then(() => recapUI.render());
+  }
+
+  // Optional live AI Historian synthesis ONLY using the logged-in user's own SQL key
   const activeCfg =
-    (leaderSpec &&
-      (providerConfigs[leaderSpec.providerId].configuredOnServer ||
-        providerConfigs[leaderSpec.providerId].sessionApiKey.trim())
+    (leaderSpec && providerConfigs[leaderSpec.providerId].savedInVault
       ? providerConfigs[leaderSpec.providerId]
       : null) ??
-    Object.values(providerConfigs).find((c) => c.configuredOnServer || c.sessionApiKey.trim()) ??
+    Object.values(providerConfigs).find((c) => c.savedInVault) ??
     null;
 
-  if (activeCfg) {
+  if (accountState.authenticated && activeCfg) {
     const summaryPayload = {
       endReason: reason,
       yearEnded: history.currentYear,
@@ -291,52 +402,57 @@ function concludeSimulation(reason: SimEndReason) {
   }
 }
 
-const hud = new SimulationHUD(scene, world, towns, diplomacy, history, providerConfigs, eventLogs, addLog, {
-  onFocusTarget: (pos, radius = 28) => {
-    desiredTarget.copy(pos);
-    desiredRadius = radius;
-    autoRotate = radius > 60;
+hud = new SimulationHUD(
+  scene,
+  world,
+  towns,
+  diplomacy,
+  history,
+  providerConfigs,
+  accountState,
+  eventLogs,
+  addLog,
+  {
+    onFocusTarget: (pos, radius = 28) => {
+      desiredTarget.copy(pos);
+      desiredRadius = radius;
+      autoRotate = radius > 60;
+    },
+    onSetSpeed: (mult) => {
+      if (!history.simEnded) speedMultiplier = mult;
+    },
+    onTriggerSummitNow: () => {
+      if (history.simEnded) return;
+      const cal = computeCalendar(Math.floor(simTimeSeconds / SECONDS_PER_DAY));
+      diplomacy.startWeeklySummit(cal.week, cal.year, cal.season, towns, addLog);
+      desiredTarget.set(0, 0, 0);
+      desiredRadius = 23;
+      autoRotate = false;
+      hud.renderPanels();
+    },
+    onConcludeOrOpenRecap: () => {
+      concludeSimulation('manual_conclude');
+    },
+    onAuthSessionChanged: async () => {
+      await syncAccountAndVaultFromServer();
+      hud.renderPanels();
+    },
+    onSaveSnapshotToProfile: async () => {
+      await saveSimulationToUserProfile();
+    },
+    onOpenArchivedSimulation: (snapshot, createdAt) => {
+      recapUI.openArchivedChronicle(snapshot, createdAt);
+    },
   },
-  onSetSpeed: (mult) => {
-    if (!history.simEnded) speedMultiplier = mult;
-  },
-  onTriggerSummitNow: () => {
-    if (history.simEnded) return;
-    const cal = computeCalendar(Math.floor(simTimeSeconds / SECONDS_PER_DAY));
-    diplomacy.startWeeklySummit(cal.week, cal.year, cal.season, towns, addLog);
-    desiredTarget.set(0, 0, 0);
-    desiredRadius = 23;
-    autoRotate = false;
-    hud.renderPanels();
-  },
-  onConcludeOrOpenRecap: () => {
-    concludeSimulation('manual_conclude');
-  },
-});
+);
 
-// Probe server /api/health to detect configured .env provider keys & model overrides
-fetch('/api/health')
-  .then((r) => r.json())
-  .then((h: { configured?: Record<string, boolean>; models?: Record<string, string> }) => {
-    if (h.configured) {
-      for (const pid of Object.keys(providerConfigs) as ProviderId[]) {
-        providerConfigs[pid].configuredOnServer = Boolean(h.configured[pid]);
-        if (h.models?.[pid]) {
-          providerConfigs[pid].selectedModel = h.models[pid];
-        }
-      }
-    }
-    const activeCount = Object.values(providerConfigs).filter((c) => c.configuredOnServer).length;
-    addLog(
-      activeCount > 0
-        ? `🔑 /api/health: ${activeCount}/5 AI Mayor API keys active on server.`
-        : `🧠 /api/health connected (no .env keys set — Mayors running autonomous Strategic AI until keys added).`,
-    );
-    hud.renderPanels();
-  })
-  .catch(() => {
-    addLog('ℹ️ Running in local offline mode — Strategic AI Doctrines active for all 5 Mayors.');
-  });
+void syncAccountAndVaultFromServer().then(() => {
+  if (accountState.authenticated) {
+    const keyCount = Object.values(providerConfigs).filter((c) => c.savedInVault).length;
+    addLog(`👤 Welcome back @${accountState.username} — ${keyCount}/5 encrypted SQL AI keys active.`);
+  }
+  hud.renderPanels();
+});
 
 const clock = new THREE.Clock();
 const MAX_SUBSTEP_DT = 0.12;
@@ -344,7 +460,6 @@ const MAX_SUBSTEP_DT = 0.12;
 renderer.setAnimationLoop(() => {
   const rawDt = Math.min(clock.getDelta(), 0.1);
 
-  // WASD / Arrow camera panning works even after sim ends so user can inspect the final 3D map!
   if (keysDown.size > 0) {
     const panSpeed = camRadius * 0.65 * rawDt;
     const forward = new THREE.Vector3(-Math.sin(camYaw), 0, -Math.cos(camYaw));
@@ -370,7 +485,6 @@ renderer.setAnimationLoop(() => {
       const cal = computeCalendar(totalDaysElapsed);
       history.syncClock(cal);
 
-      // End Condition 1: 100 Years Have Passed!
       if (cal.year > MAX_SIM_YEARS) {
         concludeSimulation('hundred_years_reached');
         break;
@@ -379,7 +493,6 @@ renderer.setAnimationLoop(() => {
       const dayPhase = (simTimeSeconds % SECONDS_PER_DAY) / SECONDS_PER_DAY;
       const isNight = dayPhase > 0.78 || dayPhase < 0.1;
 
-      // Trigger Weekly Central Council Summit every Day 7
       if (cal.dayOfWeek === 7 && lastDayNumber !== 7) {
         diplomacy.startWeeklySummit(cal.week, cal.year, cal.season, towns, addLog);
       }
@@ -398,7 +511,6 @@ renderer.setAnimationLoop(() => {
       );
       diplomacy.update(stepDt, cal.week, scene, world, towns, providerConfigs, history, addLog);
 
-      // End Condition 2: Only One Town Remains (or all collapsed)!
       const survivingTowns = towns.filter((t) => !t.eliminated);
       if (survivingTowns.length <= 1) {
         concludeSimulation('last_town_standing');
@@ -415,7 +527,6 @@ renderer.setAnimationLoop(() => {
     }
   }
 
-  // Smooth camera interpolation
   if (autoRotate && !history.simEnded) camYaw += rawDt * 0.045;
   camTarget.lerp(desiredTarget, 1 - Math.exp(-rawDt * 8));
   camRadius = THREE.MathUtils.lerp(camRadius, desiredRadius, 1 - Math.exp(-rawDt * 8));

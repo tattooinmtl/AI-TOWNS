@@ -33,10 +33,33 @@ export interface ProviderOptionConfig {
   temperature: number;
   useLiveLlm: boolean;
   allowFallbackProvider: boolean;
-  sessionApiKey: string;
   customBaseUrl: string;
   doctrine: 'balanced' | 'expansionist' | 'mercantile' | 'militarist' | 'agrarian';
-  configuredOnServer: boolean;
+  savedInVault: boolean;
+  keyHint: string;
+}
+
+export interface AccountState {
+  authenticated: boolean;
+  userId: number | null;
+  username: string | null;
+  sqlEngine: 'postgres' | 'sqlite';
+  persistentCloudSql: boolean;
+}
+
+export interface SavedSimulationSummary {
+  id: number;
+  title: string;
+  end_reason: string;
+  years_elapsed: number;
+  weeks_elapsed: number;
+  winner_town: string;
+  winner_provider: string;
+  surviving_count: number;
+  wars_count: number;
+  treaties_count: number;
+  epilogue: string;
+  created_at: string;
 }
 
 export interface SurvivalNeeds {
@@ -128,7 +151,10 @@ export interface TownSpec {
   territoryRadius: number;
 }
 
-export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'configuredOnServer'>> = {
+export const PROVIDER_CATALOG: Record<
+  ProviderId,
+  Omit<ProviderOptionConfig, 'savedInVault' | 'keyHint'>
+> = {
   minimax: {
     id: 'minimax',
     label: 'MiniMax.io',
@@ -144,7 +170,6 @@ export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'co
     temperature: 0.75,
     useLiveLlm: true,
     allowFallbackProvider: false,
-    sessionApiKey: '',
     customBaseUrl: '',
     doctrine: 'expansionist',
   },
@@ -163,7 +188,6 @@ export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'co
     temperature: 0.7,
     useLiveLlm: true,
     allowFallbackProvider: false,
-    sessionApiKey: '',
     customBaseUrl: '',
     doctrine: 'mercantile',
   },
@@ -181,7 +205,6 @@ export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'co
     temperature: 0.65,
     useLiveLlm: true,
     allowFallbackProvider: false,
-    sessionApiKey: '',
     customBaseUrl: '',
     doctrine: 'balanced',
   },
@@ -200,7 +223,6 @@ export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'co
     temperature: 0.75,
     useLiveLlm: true,
     allowFallbackProvider: false,
-    sessionApiKey: '',
     customBaseUrl: '',
     doctrine: 'agrarian',
   },
@@ -219,7 +241,6 @@ export const PROVIDER_CATALOG: Record<ProviderId, Omit<ProviderOptionConfig, 'co
     temperature: 0.8,
     useLiveLlm: true,
     allowFallbackProvider: false,
-    sessionApiKey: '',
     customBaseUrl: '',
     doctrine: 'militarist',
   },

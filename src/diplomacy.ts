@@ -54,18 +54,18 @@ export async function queryMayorLlm(
   maxTokens = 160,
 ): Promise<{ text: string; providerLabel: string } | null> {
   if (!cfg.useLiveLlm) return null;
-  const canTryServer = cfg.configuredOnServer || cfg.allowFallbackProvider || cfg.sessionApiKey.trim().length > 0;
-  if (!canTryServer) return null;
+  const canTryVault = cfg.savedInVault || cfg.allowFallbackProvider;
+  if (!canTryVault) return null;
 
   try {
     const res = await fetch('/api/llm', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        provider: cfg.id.toUpperCase(),
+        provider: cfg.id,
         model: cfg.selectedModel,
         strictProvider: !cfg.allowFallbackProvider,
-        apiKey: cfg.sessionApiKey.trim() || undefined,
         baseUrl: cfg.customBaseUrl.trim() || undefined,
         temperature: cfg.temperature,
         max_tokens: maxTokens,

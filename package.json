@@ -1,7 +1,7 @@
 {
   "name": "ai-towns",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "three": "^0.170.0"
   },
   "devDependencies": {
