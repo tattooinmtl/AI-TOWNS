@@ -1,47 +1,18 @@
 # AI Towns — Specifications & Decisions
 
 ## Problem Statement
-A browser-based 3D town simulation where AI agents (powered by LLM providers) live, move, and make decisions. Built on Vite + TypeScript + Three.js, deployed on Vercel.
+A browser-based 3D multi-town simulation where 5 AI Mayors (each powered by a distinct AI provider: **MiniMax.io**, **NVIDIA**, **Reflection.ai**, **AMD AI**, and **CoArena.ai**) govern 5 neighboring towns on a shared map across a **100-year historical horizon**, managing survival needs (eating, sleeping, health, hygiene), directing scripted worker NPCs, trading unique town resources at weekly central council summits, expanding housing (including cross-border territorial encroachment & disputes), and waging wars until **only 1 town remains** or **100 years elapse**—concluding with an interactive card-based chronicle recap.
 
-## Phase History
-- **Phase 0 (done, Gemini):** Empty Three.js canvas + HUD + `/api/health` endpoint reporting configured provider keys. Dev middleware serves `api/*.ts` through Vite so `vercel dev` isn't required.
-
-## Phase 1 — Town + Agent Sim (current)
-- Req 1: Procedural 3D town — ground plane, cross roads, ~12 buildings with varied heights/colors, trees.
-- Req 2: Named locations (Cafe, Park, Houses...) exported as waypoints for agent navigation.
-- Req 3: 6 wandering agents — capsules + heads, pick a random location, walk there, idle, repeat.
-- Req 4: HUD shows phase + agent count; health check still works.
-- Constraint: No LLM calls yet — that is Phase 2 (provider abstraction layer).
-
-## Constraints
-- Zero new dependencies (three + types only).
-- Keep api/ untouched except when wiring providers later.
-
-## Architecture Decisions
-| Decision | Rationale | Alternatives Considered |
-|----------|-----------|------------------------|
-| Straight-line waypoint walking | Town has no interior obstacles; keeps Phase 1 simple | Grid A* pathfinding (later, if fences/props added) |
-| Modules: town.ts + agents.ts | main.ts stays orchestration-only | Everything in main.ts |
-| Meshes only, no textures | No asset pipeline yet; flat colors match dark HUD aesthetic | Sprite/texture atlases |
-
-## Project Log (Reverse Chronological)
-### 2026-12-10 — Phase 1 start
-- Decision: town + wandering agents before provider layer
-- Files changed: specs_ai-towns.md (new), src/town.ts (new), src/agents.ts (new), src/main.ts, package.json
-- Output: walkable town with 6 NPCs
-
-### 2026-12-10 — Initial snapshot
-- Phase 0 state committed at 0.1.0 (Gemini's work)
-
-### 2026-12-10 — Phase 1 shipped
-- Verified via headless Edge screenshots: town renders, 6 agents navigate to waypoints, /api/health reports providers live
-- Note: port 5173 is occupied by the user's other project (SimStations); AI Towns dev runs on 5199
-- Version: 0.1.1
-
-## Open Questions
-- [ ] Which provider gets used first in Phase 2? (MiniMax looks primary per .env.example)
-- [ ] Do agents need interior building access or exterior-only?
-
-## Next Steps
-1. Phase 2: LLM provider abstraction (api/llm.ts) + agent "thoughts" in HUD
-2. Phase 3: agent-to-agent conversation via chat endpoint
+## Architecture & Mechanics (v0.3.0)
+- **5 AI Providers & Model Options (`api/llm.ts`, `api/health.ts`, `src/types.ts`, `src/ui.ts`)**:
+  - `MINIMAX` (`minimax.io`), `NVIDIA` (`nvidia`), `REFLECTION` (`reflection.ai`), `AMD` (`amd ai`), and `COARENA` (`coarena.ai`).
+  - Live OpenAI-compatible relay with per-mayor model preset selection, custom model/base-URL overrides, optional session API keys, and autonomous Strategic Doctrine fallback when keys aren't configured.
+- **Remade Procedural 3D Models (`src/models.ts`)**:
+  - **5 House Architectures**: `cottage`, `timber`, `stone`, `loft`, and `manor` with foundations, pitched gable roofs, chimneys, porches, faction banners, and night-glowing windows.
+  - **Survival & Menial Work Models**: Outdoor Cookhouse & Dining Hearth, Farm Plots with dynamically scaling crops, Wild Forage Groves, Sanitation/Wash Stations + Waste Piles, Barracks & Weapon Racks, Territory Dispute Markers, Articulated Characters with task tools/weapons, 5 Unique Resource Facilities, and the Grand Central Council Rotunda at `(0,0,0)`.
+- **100-Year Seasonal Calendar, Town Conquest & End-of-Era Triggers (`src/history.ts`, `src/agents.ts`, `src/diplomacy.ts`, `src/main.ts`)**:
+  - 4 seasonal weeks per year (`Spring`, `Summer`, `Autumn`, `Winter`) with fixed-substep fast-forward up to `60x`.
+  - Besieging armies fight enemy defenders, raze structures, and topple rival Mayors to conquer towns (or towns collapse under severe famine), dimming fallen borders into ruins.
+  - Automatically halts simulation when **only 1 surviving town remains** or **Year 100 completes**, synthesizing an optional live LLM Grand Chronicler epilogue.
+- **Interactive Separated-Cards Era Recap (`src/recap.ts`, `src/style.css`)**:
+  - Displays a Hero Victory/Century Card, KPI stat cards, interactive category tabs (`Overview`, `Wars & Why`, `Conquests & Disputes`, `Treaties & Booms`, `5 AI Towns Scorecard`), per-town filter chips, live search, separated **War Dossier Cards** explaining *why* each war started (Border Encroachment, Territorial Retaliation, Summit Breakdown, Resource Scarcity, Militarist Expansion), Markdown chronicle export, and 3D battlefield camera peeking.
