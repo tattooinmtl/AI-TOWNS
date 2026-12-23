@@ -77,7 +77,7 @@ export class SimulationHUD {
     leftGroup.className = 'topbar-group';
     const title = document.createElement('span');
     title.className = 'brand-title';
-    title.textContent = 'AI TOWNS • 100-YR CHRONICLE';
+    title.textContent = 'AI TOWNS v0.4.2';
     leftGroup.appendChild(title);
 
     this.clockEl = document.createElement('span');

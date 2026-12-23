@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.2 — 2026-12-23 — Top-bar title shows version; drop "100-YR CHRONICLE" tag
+
+- **UI**: top-left brand title changed from `AI TOWNS • 100-YR CHRONICLE`
+  to `AI TOWNS v0.4.2`. No other copy (hint line, recap view) touched.
+- Carries all fixes from 0.4.1.
+
+### Open / known gaps
+- Hint line still says "save past 100-year runs" and the end-of-run recap
+  still labels itself "Era Chronicle". Not touched — out of scope for this
+  task. Say the word if you want those renamed too.
+- Version string is a hardcoded literal in `src/ui.ts`. Next version bump
+  will need to update `package.json` AND `src/ui.ts`.
+
 ## 0.4.1 — 2026-12-23 — Fix Vercel serverless crash & harden crypto guards
 
 - **Fix**: `server/db.ts` no longer tries to import experimental `node:sqlite` on
